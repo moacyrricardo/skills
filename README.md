@@ -9,7 +9,7 @@ This repo is itself a **plugin marketplace** (`moacyr-skills`). Each plugin live
 > 📖 **New here?** The [Spec Workflow guide](./docs/spec-workflow-guide.md) walks through going
 > from a rough idea to an open PR ([rich HTML version](./docs/spec-workflow-guide.html)).
 
-## Install
+## Install in Claude Code
 
 ```shell
 # 1. Register this repo as a marketplace (once)
@@ -38,6 +38,26 @@ claude --plugin-dir ./plugins/spec-workflow --plugin-dir ./plugins/live-verify -
 > Plugin commands and skills are **namespaced** by the plugin, so `/build` becomes
 > `/spec-workflow:build` once installed, and `run-local-dev` becomes `/live-verify:run-local-dev`.
 > Agents are referenced by scoped name, e.g. `spec-workflow:autopilot`, `live-verify:test-flow-headless`.
+
+## Install in Codex
+
+The `prototype` and `live-verify` plugins expose three native Codex skills. Add this
+marketplace once, then install either or both plugins:
+
+```sh
+codex plugin marketplace add moacyrricardo/skills
+codex plugin add prototype@moacyr-skills
+codex plugin add live-verify@moacyr-skills
+```
+
+To try a local checkout, run `codex plugin marketplace add "$PWD"` from the repo root
+in place of the first command. In Codex, select a skill by name and supply the task:
+
+| Skill | Example request |
+| --- | --- |
+| `$prototype:mockup` | Mock up a compact filter on the existing orders page. |
+| `$live-verify:run-local-dev` | Start the dev server for this checkout and give me its URL. |
+| `$live-verify:test-flow-headless` | On the running app, apply the orders filter and capture the result. |
 
 ## Plugins
 
@@ -192,7 +212,7 @@ auto-accepting them. Two ways to restore the hands-off behavior:
 │   │   └── agents/               # autopilot
 │   ├── live-verify/             # standalone verification primitives
 │   │   ├── .claude-plugin/plugin.json
-│   │   ├── commands/             # run-local-dev
+│   │   ├── skills/               # run-local-dev, test-flow-headless
 │   │   └── agents/               # test-flow-headless
 │   ├── rich-html/               # interactive HTML deliverables (no spec coupling)
 │   │   ├── .claude-plugin/plugin.json
@@ -200,7 +220,7 @@ auto-accepting them. Two ways to restore the hands-off behavior:
 │   │   └── skills/               # html-doc (shared format contract)
 │   ├── prototype/              # clickable HTML mocks in the product's own look
 │   │   ├── .claude-plugin/plugin.json
-│   │   └── commands/             # mockup
+│   │   └── skills/               # mockup
 │   └── utils/                   # general-purpose helpers (playground)
 │       ├── .claude-plugin/plugin.json
 │       └── commands/             # stacked-merge
