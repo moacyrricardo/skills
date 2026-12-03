@@ -1,9 +1,9 @@
 ---
-description: Turn a half-formed UI/flow idea into a faithful, clickable HTML mock in the target product's own look — before you know the flow. Runs a preflight to decide its fidelity basis (clone the real status-quo page and apply only your change, or compose from the design system for a net-new surface), asking you when it can't tell. Declares that basis in a toggleable annotation overlay and emits one self-contained HTML+CSS+JS file. A facsimile of the product, not a document about it.
-argument-hint: <what to mock — a change to an existing screen, or a new surface> [notes]
+name: mockup
+description: Build a self-contained clickable HTML mockup of a proposed UI change or new flow using the target product’s screens, design system, or visual cues.
 ---
 
-Build a clickable HTML **mockup** for: **$ARGUMENTS**.
+Build a clickable HTML mockup of the screen or flow in the user's request.
 
 A mockup exists to make a fuzzy UI idea concrete **before** the flow is decided — something to react
 to, correct, and eventually turn into a spec. It **is** the product (a facsimile), not a document
@@ -146,17 +146,16 @@ document chrome" posture: chrome *around* a facsimile is fine; chrome *in* it is
 ## 5. Deliver
 
 Write the `.html` (or, for separate-file versions, all of them) to a sensible path (the user's
-scratchpad unless they name a location) and hand it/them back with the file tools; offer to publish
-as an Artifact for a shareable link. Say in one line what flow it demonstrates, plus the fidelity
+scratchpad unless they name a location) and return a link to each file. Say in one line what flow it demonstrates, plus the fidelity
 basis, form factor, and version plan you used — and invite correction: a mock is made to be
 re-skinned ("no, more like X") and iterated cheaply.
 
 ## Notes
 
 - **Project-agnostic.** The design system, the status-quo pages, and the app's domain all come from
-  the *target* project (its repo + `CLAUDE.md`) — nothing is hardcoded here.
+  the *target* project (its repo and project instructions) — nothing is hardcoded here.
 - **Read-only except for the output file.** Inspecting the product to build the mock changes
-  nothing; the command writes exactly one HTML file.
+  nothing; write only the requested mock file or variants.
 - **Interactive by design.** Unlike a background agent, this command *can and should* ask when the
   preflight is ambiguous — a wrong guess about intent or target wastes a whole mock.
 - A finished mock is a natural seed for a **spec-workflow concern**'s design reference (its output
