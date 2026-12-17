@@ -40,6 +40,13 @@
       "description": "Turn a half-formed UI/flow idea into a faithful, clickable HTML mock in the target product's own look. mockup clones the real status-quo page and applies only the requested change (composing from the design system for net-new surfaces), declares its fidelity basis in a toggleable overlay, and emits one self-contained file. General-purpose, no spec/tracker coupling.",
       "category": "productivity",
       "tags": ["mockup", "prototype", "ui", "design", "html"]
+    },
+    {
+      "name": "cast",
+      "source": "./plugins/cast",
+      "description": "Show things on a Google Cast screen on the LAN. lan-cast casts a URL, a local page, an image or a video (discover, serve, cast, verify, stop). cast-present presents a rich-html deck on the TV with a phone as the remote. Plain Agent Skills for Claude Code, Codex and Antigravity; stdlib Python plus catt in its own venv.",
+      "category": "productivity",
+      "tags": ["cast", "chromecast", "google-tv", "tv", "presentation", "remote", "lan"]
     }
   ]
 }

@@ -1,0 +1,12 @@
+{
+  "name": "cast",
+  "description": "Show things on a Google Cast screen on the LAN. lan-cast casts a URL, a local page, an image or a video (discover, serve, cast, verify, stop) and handles the DashCast receiver's quirks. cast-present presents a rich-html deck on the TV with a phone as the remote, through a small stdlib companion server. Plain Agent Skills: they work in Claude Code, Codex and Antigravity.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Moacyr Ricardo",
+    "email": "moacyr.ricardo@gmail.com"
+  },
+  "homepage": "https://github.com/moacyrricardo/skills",
+  "repository": "https://github.com/moacyrricardo/skills",
+  "license": "MIT"
+}

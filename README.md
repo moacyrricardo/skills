@@ -20,6 +20,7 @@ This repo is itself a **plugin marketplace** (`moacyr-skills`). Each plugin live
 /plugin install rich-html@moacyr-skills       # report, decide, branch-review, presentation (interactive HTML deliverables)
 /plugin install prototype@moacyr-skills       # mockup — clickable HTML mocks in the product's own look
 /plugin install utils@moacyr-skills           # standalone helpers (currently: stacked-merge)
+/plugin install cast@moacyr-skills            # lan-cast, cast-present — show things on a Cast TV, present with a phone remote
 # (live-verify installs with spec-workflow; grab it alone if that's all you want:
 #  /plugin install live-verify@moacyr-skills)
 
@@ -32,7 +33,7 @@ Update later with `/plugin marketplace update moacyr-skills`.
 Prefer to try before installing? Clone the repo and point Claude Code at a plugin directly:
 
 ```shell
-claude --plugin-dir ./plugins/spec-workflow --plugin-dir ./plugins/live-verify --plugin-dir ./plugins/rich-html --plugin-dir ./plugins/prototype --plugin-dir ./plugins/utils
+claude --plugin-dir ./plugins/spec-workflow --plugin-dir ./plugins/live-verify --plugin-dir ./plugins/rich-html --plugin-dir ./plugins/prototype --plugin-dir ./plugins/utils --plugin-dir ./plugins/cast
 ```
 
 > Plugin commands and skills are **namespaced** by the plugin, so `/build` becomes
@@ -41,13 +42,14 @@ claude --plugin-dir ./plugins/spec-workflow --plugin-dir ./plugins/live-verify -
 
 ## Install in Codex
 
-The `prototype` and `live-verify` plugins expose three native Codex skills. Add this
-marketplace once, then install either or both plugins:
+The `prototype`, `live-verify` and `cast` plugins expose native Codex skills. Add this
+marketplace once, then install the plugins you want:
 
 ```sh
 codex plugin marketplace add moacyrricardo/skills
 codex plugin add prototype@moacyr-skills
 codex plugin add live-verify@moacyr-skills
+codex plugin add cast@moacyr-skills
 ```
 
 To try a local checkout, run `codex plugin marketplace add "$PWD"` from the repo root
@@ -58,6 +60,20 @@ in place of the first command. In Codex, select a skill by name and supply the t
 | `$prototype:mockup` | Mock up a compact filter on the existing orders page. |
 | `$live-verify:run-local-dev` | Start the dev server for this checkout and give me its URL. |
 | `$live-verify:test-flow-headless` | On the running app, apply the orders filter and capture the result. |
+| `$cast:lan-cast` | Show `dashboard.html` on the living-room TV. |
+| `$cast:cast-present` | Present `deck.html` on the TV with my phone as the remote. |
+
+## Install in Antigravity (`agy`)
+
+The `cast` plugin's skills are plain Agent Skills, and agy converts the Claude plugin when it
+installs it. agy doesn't parse this marketplace's `marketplace.json`, which uses string
+`source` entries, so install from a local checkout of the plugin folder:
+
+```sh
+git clone https://github.com/moacyrricardo/skills
+agy plugin install ./skills/plugins/cast    # installs the lan-cast and cast-present skills
+agy plugin list                             # cast (enabled, 0.1.0) — 2 skills
+```
 
 ## Plugins
 
@@ -143,6 +159,20 @@ A mock **is** the product (a facsimile), not a document about it — so unlike `
 the product's *real* theme (even light-only), carries no document chrome, and prizes fidelity over
 legibility. A finished mock is a natural seed for a spec-workflow **concern**'s design reference.
 
+### `cast` — show things on a Cast TV, present with a phone remote
+
+Two plain Agent Skills (`SKILL.md` + `scripts/` + `references/`) that work the same in Claude
+Code, Codex and agy. The scripts are stdlib Python. The one external tool is
+[catt](https://github.com/skorokithakis/catt), which the skill installs into its own venv.
+
+| Skill | What it does |
+| :---- | :----------- |
+| `lan-cast` | Shows a URL, a local page, an image or a video on a Google Cast screen on the LAN. It covers discover, serve, cast, verify (from the server log) and stop, and handles the DashCast receiver's quirks: stop before re-casting, retry a first-cast timeout, `?v=` against caching, and fit to the 959 × 539 window. It checks what is playing and asks before interrupting it. |
+| `cast-present` | Presents a rich-html deck on a Cast screen with a phone as the remote. A companion server serves the deck to the TV and a remote page to the phone, and owns the slide timer. A per-run token guards commands. It serves; casting goes through `lan-cast`. |
+
+Tests (not installed with the skills): `python3 -m unittest discover plugins/cast/tests` and
+`node plugins/cast/tests/drive.mjs` (headless Chromium). Casting to a real TV is a manual step.
+
 ### `utils` — general-purpose helpers
 
 A catch-all/playground for standalone tools that don't belong to a specific workflow. Grows as
@@ -221,6 +251,10 @@ auto-accepting them. Two ways to restore the hands-off behavior:
 │   ├── prototype/              # clickable HTML mocks in the product's own look
 │   │   ├── .claude-plugin/plugin.json
 │   │   └── skills/               # mockup
+│   ├── cast/                    # show things on a Cast TV (Claude Code, Codex, agy)
+│   │   ├── .claude-plugin/plugin.json
+│   │   ├── skills/               # lan-cast, cast-present (each with scripts/ + references/)
+│   │   └── tests/                # unittest + headless browser test, not part of a skill
 │   └── utils/                   # general-purpose helpers (playground)
 │       ├── .claude-plugin/plugin.json
 │       └── commands/             # stacked-merge
