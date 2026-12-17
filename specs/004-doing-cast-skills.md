@@ -1,3 +1,6 @@
+Status: doing
+Branch: moacyrricardo/spec-004-cast-skills-build
+
 # 004 — cast: show a page on a LAN Cast device, and present a deck with a phone remote
 
 > **Seed sources:** [`004-assets/seed/`](004-assets/seed/) holds the prototype this spec turns
