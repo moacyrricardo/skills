@@ -1,5 +1,6 @@
-Status: doing
+Status: done
 Branch: moacyrricardo/spec-004-cast-skills-build
+PR:     #29 (stacked on the spec PR #28)
 
 # 004 — cast: show a page on a LAN Cast device, and present a deck with a phone remote
 
@@ -238,3 +239,84 @@ Record what each check printed in the PR.
   install/validate` existing. If agy can't load skills from a marketplace plugin, document a
   manual install step (copy or symlink the skill folder) in the README instead of building an
   installer.
+
+## Implementation Notes
+
+Built as specified: the `cast` plugin at 0.1.0 with `lan-cast` and `cast-present`. Each skill
+folder is a plain Agent Skill, all seven open items from the report are handled per the
+Decision table, and the layout matches, with one extra file. Tests: 32/32 unittest and 18/18
+browser checks (the seed's 16 plus two token checks). No real cast was done. That stays the
+manual acceptance step in the PR body.
+
+### How the build differed from the spec
+
+- **`cast-present/scripts/tv-fit.js` exists.** The layout tree didn't list it, but the Decision
+  ("the TV fit snippet is copied into each skill") and "both are read from the script's folder"
+  call for it. It is a byte-identical copy of `lan-cast`'s, and
+  `test_tv_fit_is_the_same_in_both_skills` keeps the copies in sync. `tv-fit.js` exposes
+  `window.tvFit()`, so `tv-client.js` can re-apply the fit after a slide change.
+- **`castctl.py`:**
+  - `stop` takes `-d`, `--port` or both. The spec showed `-d` as required, but stopping only
+    the server is useful.
+  - `serve` adds `--bind` (needed for the wrong-interface case and for tests) and picks the
+    first free port from 8765 when `--port` is omitted.
+  - Its server answers the `/size` beacon with `204`.
+  - Each `serve` writes its log to `<port>.log` next to `<port>.json`, and the log path is
+    printed, so the agent has a file to "trust".
+  - Killing by port uses `lsof -t -iTCP:<port> -sTCP:LISTEN`, with a `/proc/net/tcp` fallback
+    when lsof is missing.
+  - `CAST_STOP_WAIT` overrides the 2 s wait. Tests use it.
+  - Audio-only detection: "hub" means a screen (the old "Google Home Hub" name). Then
+    `audio`/`mini`/`google home`/`home max`/`group`/`speaker` mean audio. Anything else is
+    assumed to be a screen.
+- **`companion.py`:**
+  - `make_server()` is factored out so tests run the server in-process.
+  - Titles are clipped at 90 characters.
+  - `GET /` still redirects to `/remote`, **without** the token. That page is read-only, and a
+    remote opened without a token shows why up front. A 403 tells the user to open the printed
+    URL.
+  - The allowlist is not returned by `/api/deck`.
+  - CSS `url()` is collected from `<style>` blocks and `style` attributes, but not from separate
+    stylesheet files. This is documented in `deck-contract.md`.
+- **Tests:**
+  - `drive.mjs` starts its own companion on 127.0.0.1 with a fixed `--token`.
+  - It opens the phone page through `/r`, to exercise the redirect.
+  - It adds a second token check: a tokenless remote can't move the TV.
+  - `CHROMIUM`, `CDP_PORT` and `CAST_TEST_OUT` are configurable. The fixture deck is generated
+    from `deck-shell.html`, with the shell's style and script unchanged.
+- **Install checks (agy):** `agy plugin validate plugins/cast` fails. agy wants its own manifest
+  (`.antigravity-plugin`/`.gemini-plugin`), and `plugins/prototype` fails the same way. agy also
+  can't parse this `marketplace.json`, because it expects object `source` entries. But
+  `agy plugin install ./plugins/cast` converts the Claude plugin, installs both skills, and the
+  converted copy validates. Per the Known Gap, the README documents that install step, with no
+  installer built. Claude Code validates clean except for a cosmetic `ICON_MISSING` warning.
+  Codex installs both skills from the local marketplace.
+- **Codex copies `tests/` into its plugin cache.** They aren't loaded as a skill, and agy
+  installs only the skills. So "tests aren't installed" holds per skill, not per plugin cache.
+  Left as is, because the spec's test commands depend on that path.
+- **Eval fix:** three `__pycache__/*.pyc` files from local runs were committed, and one was
+  inside the skill folder. They were removed in a follow-up commit, and `.gitignore` now
+  ignores `__pycache__/` and `*.pyc`.
+
+### Deferred, for a human to file as a new spec
+
+- **Make the marketplace agy-compatible**, so that `agy plugin install <plugin>@moacyr-skills`
+  works for every plugin here. Either use object-form `source` entries, if Claude Code and Codex
+  accept them, or ship an agy-side manifest. It concerns the whole marketplace, not 004. It
+  wasn't created during this run because specs are created on `main`.
+
+### Change division
+
+The repo has no `CONTRIBUTING.md`, so the global conventions apply. The work is a single PR,
+stacked on the spec PR #28:
+
+1. The todo→doing flip.
+2. The `lan-cast` skill, with `plugin.json`.
+3. The `cast-present` skill.
+4. Marketplace and README registration.
+5. Tests.
+6. The eval fix (`.pyc` cleanup).
+7. This doing→done commit.
+
+Each commit is one concern, and none rewrote history. The only divergence is the stray
+bytecode in commits 3 and 5, which commit 6 fixed.
