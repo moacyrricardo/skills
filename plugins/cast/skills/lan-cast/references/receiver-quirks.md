@@ -13,8 +13,10 @@ in practice.
   `pychromecast.error.RequestTimeout: Execution of start app 84912283 timed out after 10.0 s`.
   Retry once, and the second attempt usually works. `castctl.py cast` retries once on its own.
 - **Cached pages.** The receiver can show an old copy of a page it has loaded before. A dummy
-  query parameter (`?v=2`) makes the URL new. `castctl.py cast` adds `?v=<unix time>` and
-  replaces any `v` that is already there.
+  query parameter makes the URL new. `castctl.py cast` appends `_cast=<unix time>`, but only
+  to URLs served by this machine under an ownership record (or with `--bust`). The existing
+  query and `#fragment` are kept verbatim. Someone else's URL is never rewritten: a signed link
+  or a `?v=<video id>` would break.
 
 ## The window is small: fit the page (`scripts/tv-fit.js`)
 

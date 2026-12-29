@@ -4,11 +4,19 @@
     python3 castctl.py ensure
     python3 castctl.py devices [--json]
     python3 castctl.py lan-ip [--for <device-ip>]
-    python3 castctl.py serve <dir> [--port N] [--bind IP] [--inject-fit]
-    python3 castctl.py cast -d <device> <url>
+    python3 castctl.py serve <file> [--for DEVICE_IP] [--port N] [--bind IP] [--inject-fit]
+    python3 castctl.py serve <dir> --share-dir [...]
+    python3 castctl.py cast -d <device> <url> [--media] [--bust]
     python3 castctl.py info -d <device>
     python3 castctl.py status -d <device>
-    python3 castctl.py stop [-d <device>] [--port N]
+    python3 castctl.py stop [-d <device>] [--server PORT]
+
+`serve <file>` shares that file and the local files it references, nothing else. Sharing a
+whole folder needs --share-dir, which the agent uses only after the user agrees.
+
+Every server this skill (or cast-present's companion) starts writes an ownership record,
+<state dir>/<port>.json. `stop --server` signals a process only when that record matches the
+live process (PID, start time, listening socket); otherwise it refuses and signals nothing.
 
 Every subcommand prints what it did, and on failure exits non-zero with a one-line reason.
 Stdlib only. The one external tool is catt, kept in its own venv (see `ensure`).
@@ -28,7 +36,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PORT = 8765
@@ -184,7 +193,7 @@ def port_listening(host, port, timeout=0.3):
         return False
 
 
-# ---------------------------------------------------------------- serve
+# ---------------------------------------------------------------- ownership records
 
 def state_dir():
     base = os.environ.get("XDG_RUNTIME_DIR") or os.path.join(tempfile.gettempdir(), "lan-cast-%d" % os.getuid())
@@ -193,18 +202,193 @@ def state_dir():
     return d
 
 
+def record_path(port):
+    return os.path.join(state_dir(), "%d.json" % port)
+
+
+def proc_start_time(pid):
+    """The OS's start time for `pid` as an opaque string, or None if the process is gone."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return "proc:" + f.read().rsplit(")", 1)[1].split()[19]   # field 22: starttime
+    except (OSError, IndexError):
+        pass
+    if sys.platform.startswith("linux"):
+        return None
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    out = r.stdout.strip()
+    return "ps:" + out if r.returncode == 0 and out else None
+
+
+def write_record(kind, bind, port, **extra):
+    """Called by the server process itself, so the PID and start time are its own."""
+    rec = {"kind": kind, "pid": os.getpid(), "start_time": proc_start_time(os.getpid()),
+           "bind": bind, "port": port, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    rec.update(extra)
+    tmp = record_path(port) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(rec, f)
+    os.replace(tmp, record_path(port))
+    return rec
+
+
+def remove_own_record(port):
+    """Removes the record only if it is this process's."""
+    try:
+        with open(record_path(port)) as f:
+            if json.load(f).get("pid") == os.getpid():
+                os.remove(record_path(port))
+    except (OSError, ValueError):
+        pass
+
+
+def read_record(port):
+    try:
+        with open(record_path(port)) as f:
+            return json.load(f)
+    except OSError:
+        return None
+    except ValueError:
+        return {}
+
+
+def verify_record(port):
+    """(record, None) when the record matches the live process listening on its port,
+    else (record or None, reason). Never signals anything."""
+    rec = read_record(port)
+    if rec is None:
+        return None, "no ownership record for port %d: this skill didn't start that server" % port
+    try:
+        pid, start = int(rec["pid"]), rec["start_time"]
+    except (KeyError, TypeError, ValueError):
+        return rec, "the ownership record for port %d is unreadable" % port
+    if not start:
+        return rec, "the ownership record for port %d has no start time" % port
+    now = proc_start_time(pid)
+    if now is None:
+        return rec, "stale record: pid %d is gone" % pid
+    if now != start:
+        return rec, "stale record: pid %d is now a different process" % pid
+    listeners = listening_pids(port)
+    if listeners is None:
+        return rec, "can't tell which process listens on port %d (no lsof, no /proc)" % port
+    if pid not in listeners:
+        return rec, "pid %d is not the process listening on port %d" % (pid, port)
+    others = listeners - {pid}
+    if others:
+        return rec, "ambiguous: port %d also has listener(s) %s" % (port, sorted(others))
+    return rec, None
+
+
+def served_by_us(url):
+    """True when `url` points at a server with a verified ownership record."""
+    u = urlsplit(url)
+    if u.scheme not in ("http", "https") or not u.port:
+        return False
+    rec, problem = verify_record(u.port)
+    return problem is None and rec.get("bind") in (u.hostname, "0.0.0.0")
+
+
+# ---------------------------------------------------------------- serve
+
 def refused_roots():
     roots = {"/", os.path.expanduser("~"), "/tmp", tempfile.gettempdir()}
     return {os.path.realpath(r) for r in roots}
 
 
+CSS_URL = re.compile(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""", re.I)
+
+
+class RefParser(HTMLParser):
+    """Collects src / href / srcset / inline-CSS url() references of an HTML page."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.refs, self.in_style = [], False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        for k in ("src", "href", "poster", "data"):
+            if a.get(k):
+                self.refs.append(a[k])
+        if a.get("srcset"):
+            self.refs.extend(c.strip().split()[0] for c in a["srcset"].split(",") if c.strip())
+        if a.get("style"):
+            self.refs.extend(m.group(2) for m in CSS_URL.finditer(a["style"]))
+        self.in_style = tag == "style" or self.in_style
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self.in_style = False
+
+    def handle_data(self, data):
+        if self.in_style:
+            self.refs.extend(m.group(2) for m in CSS_URL.finditer(data))
+
+
+def resolve_refs(refs, base_dir, root):
+    out = set()
+    for ref in refs:
+        ref = ref.strip()
+        if not ref or ref.startswith(("#", "//")):
+            continue
+        u = urlsplit(ref)
+        if u.scheme or u.netloc or not u.path:
+            continue                                   # absolute URL, data:, mailto:, javascript:
+        rel = unquote(u.path)
+        full = os.path.realpath(os.path.join(root, rel.lstrip("/")) if rel.startswith("/")
+                                else os.path.join(base_dir, rel))
+        if full.startswith(root + os.sep) and os.path.isfile(full):
+            out.add(full)
+    return out
+
+
+def file_allowlist(page):
+    """The page plus the local files it references (and what referenced CSS files reference),
+    all inside the page's folder."""
+    page = os.path.realpath(page)
+    root = os.path.dirname(page)
+    allowed, todo = {page}, [page]
+    while todo:
+        f = todo.pop()
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if f.lower().endswith((".html", ".htm")):
+            p = RefParser()
+            p.feed(text)
+            p.close()
+            refs = p.refs
+        elif f.lower().endswith(".css"):
+            refs = [m.group(2) for m in CSS_URL.finditer(text)]
+        else:
+            continue
+        for new in resolve_refs(refs, os.path.dirname(f), root) - allowed:
+            allowed.add(new)
+            todo.append(new)
+    return allowed
+
+
 def cmd_serve(a):
-    d = os.path.realpath(a.dir)
-    if not os.path.isdir(d):
-        raise Fail("not a directory: %s" % a.dir)
-    if d in refused_roots():
-        raise Fail("refusing to serve %s itself: put the files in their own folder" % d)
-    bind = a.bind or lan_ip()
+    target = os.path.realpath(a.path)
+    if os.path.isdir(target):
+        if not a.share_dir:
+            raise Fail("%s is a folder: serve one file, or pass --share-dir once the user has agreed "
+                       "to share everything in it" % a.path)
+        root, page = target, None
+    elif os.path.isfile(target):
+        if a.share_dir:
+            raise Fail("--share-dir takes a folder, not a file")
+        root, page = os.path.dirname(target), target
+    else:
+        raise Fail("no such file or folder: %s" % a.path)
+    if a.share_dir and root in refused_roots():
+        raise Fail("refusing to share %s itself: put the files in their own folder" % root)
+
+    bind = a.bind or lan_ip(a.for_ip)
     port = a.port
     if port is None:
         port = next((p for p in range(DEFAULT_PORT, DEFAULT_PORT + 50) if port_free(bind, p)), None)
@@ -214,27 +398,36 @@ def cmd_serve(a):
         raise Fail("port %d is already in use on %s" % (port, bind))
 
     log = os.path.join(state_dir(), "%d.log" % port)
-    args = [sys.executable, os.path.abspath(__file__), "_serve", d, "--port", str(port), "--bind", bind]
+    args = [sys.executable, os.path.abspath(__file__), "_serve", root, "--port", str(port), "--bind", bind]
+    if page:
+        args += ["--page", page]
     if a.inject_fit:
         args.append("--inject-fit")
     with open(log, "ab") as lf:
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=lf, stderr=lf, start_new_session=True)
     for _ in range(50):
-        if port_listening(bind, port):
+        rec = read_record(port)
+        if rec and rec.get("pid") == proc.pid and port_listening(bind, port):
             break
         if proc.poll() is not None:
             raise Fail("server exited at once; see %s" % log)
         time.sleep(0.1)
     else:
+        proc.terminate()
         raise Fail("server did not start listening on %s:%d; see %s" % (bind, port, log))
 
     url = "http://%s:%d/" % (bind, port)
-    with open(os.path.join(state_dir(), "%d.json" % port), "w") as f:
-        json.dump({"pid": proc.pid, "port": port, "bind": bind, "dir": d, "url": url, "log": log}, f)
-    say("Serving %s" % d)
-    say("URL:  %s<file>" % url)
+    if page:
+        from urllib.parse import quote
+        n = len(file_allowlist(page)) - 1
+        say("Sharing %s and %d file(s) it references; everything else in %s is 404"
+            % (os.path.basename(page), n, root))
+        say("URL:  %s%s" % (url, quote(os.path.basename(page))))
+    else:
+        say("Sharing everything in %s (--share-dir)" % root)
+        say("URL:  %s<file>" % url)
     say("Log:  %s   (a GET from the device's IP there proves the cast loaded)" % log)
-    say("PID:  %d   (stop it with: castctl.py stop --port %d)" % (proc.pid, port))
+    say("PID:  %d   (stop it with: castctl.py stop --server %d)" % (proc.pid, port))
     return 0
 
 
@@ -242,6 +435,8 @@ def cmd_serve_child(a):
     """Runs in the background process started by `serve`."""
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+    root = os.path.realpath(a.dir)
+    page = os.path.realpath(a.page) if a.page else None
     fit = ""
     if a.inject_fit:
         with open(os.path.join(HERE, "tv-fit.js"), encoding="utf-8") as f:
@@ -259,12 +454,28 @@ def cmd_serve_child(a):
             self.send_header("Cache-Control", "no-store")
             super().end_headers()
 
+        def allowed(self, path):
+            full = os.path.realpath(self.translate_path(path))
+            if page:
+                # single-file mode: the page and what it references, re-read so edits show up
+                return path != "/" and full in file_allowlist(page)
+            return full == root or full.startswith(root + os.sep)
+
+        def do_HEAD(self):
+            if not self.allowed(urlsplit(self.path).path):
+                self.send_error(404)
+                return
+            super().do_HEAD()
+
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == "/size":                       # the tv-fit beacon: logged, nothing to serve
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                return
+            if not self.allowed(path):
+                self.send_error(404)
                 return
             if fit and path.lower().endswith((".html", ".htm")):
                 full = self.translate_path(path)
@@ -284,43 +495,52 @@ def cmd_serve_child(a):
 
     httpd = ThreadingHTTPServer((a.bind, a.port), Handler)
     httpd.daemon_threads = True
-    sys.stderr.write("serving %s on http://%s:%d/%s\n" % (a.dir, a.bind, a.port, " (tv-fit injected)" if fit else ""))
+    write_record("lan-cast", a.bind, a.port, dir=root, page=page)
+    sys.stderr.write("serving %s on http://%s:%d/%s\n" % (page or root, a.bind, a.port, " (tv-fit injected)" if fit else ""))
     sys.stderr.flush()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         httpd.serve_forever()
     finally:
         httpd.server_close()
+        remove_own_record(a.port)
     return 0
 
 
 # ---------------------------------------------------------------- cast
 
-def with_version(url, v=None):
-    """Adds (or replaces) ?v=<n> so the receiver doesn't reuse a cached copy. Keeps the #fragment."""
-    u = urlsplit(url)
-    q = [(k, val) for k, val in parse_qsl(u.query, keep_blank_values=True) if k != "v"]
-    q.append(("v", str(v if v is not None else int(time.time()))))
-    return urlunsplit((u.scheme, u.netloc, u.path, urlencode(q), u.fragment))
+def with_cache_bust(url, n=None):
+    """Appends _cast=<n> to the query string as it is, keeping everything else (and the
+    #fragment) byte for byte."""
+    base, hash_, frag = url.partition("#")
+    sep = "" if base.endswith(("?", "&")) else ("&" if "?" in base else "?")
+    return "%s%s_cast=%d%s%s" % (base, sep, n if n is not None else int(time.time()), hash_, frag)
 
 
 def cmd_cast(a):
-    url = with_version(a.url)
+    ours = served_by_us(a.url)
+    url = with_cache_bust(a.url) if (ours or a.bust) else a.url
+    verb = "cast" if a.media else "cast_site"
     wait = float(os.environ.get("CAST_STOP_WAIT", "2"))
-    say("Stopping whatever DashCast session is running on %s" % a.device)
+    say("Stopping whatever session is running on %s" % a.device)
     run_catt(["-d", a.device, "stop"])            # a failed stop (nothing running) is fine
     time.sleep(wait)
     for attempt in (1, 2):
-        say("Casting %s to %s (attempt %d)" % (url, a.device, attempt))
-        code, out = run_catt(["-d", a.device, "cast_site", url], capture=False)
+        say("Casting %s to %s with %s (attempt %d)" % (url, a.device, verb, attempt))
+        code, out = run_catt(["-d", a.device, verb, url], capture=False)
         if code == 0:
-            say("Cast sent. Verify it in the server log: a GET from the device's IP within a few seconds.")
+            if ours:
+                say("Accepted by the device. Verify in the server log: a GET from the device's IP "
+                    "within a few seconds.")
+            else:
+                say("Accepted by the device; not verified. This URL isn't served here, so there is "
+                    "no log: ask the viewer whether it shows%s." % (" and plays" if a.media else ""))
             return 0
         if attempt == 1 and "RequestTimeout" in out:
             say("The first cast timed out (common on a first cast); retrying once")
             continue
         last = (out.strip().splitlines() or ["no output"])[-1]
-        raise Fail("cast_site failed: %s" % last)
+        raise Fail("%s failed: %s" % (verb, last))
     return 1
 
 
@@ -360,51 +580,64 @@ def _listening_pids_proc(port):
 
 
 def listening_pids(port):
-    """PIDs with a TCP socket LISTENing on `port`. Never matches on command lines."""
+    """PIDs with a TCP socket LISTENing on `port`, or None if this can't be determined.
+    Never matches on command lines."""
+    if os.path.isdir("/proc/self/fd"):
+        return _listening_pids_proc(port)
     if shutil.which("lsof"):
-        r = subprocess.run(["lsof", "-t", "-iTCP:%d" % port, "-sTCP:LISTEN"],
+        r = subprocess.run(["lsof", "-nP", "-t", "-iTCP:%d" % port, "-sTCP:LISTEN"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         return {int(x) for x in r.stdout.split() if x.isdigit()}
-    return _listening_pids_proc(port)
+    return None
 
 
-def kill_port(port):
-    pids = listening_pids(port) - {os.getpid()}
-    if not pids:
-        say("Nothing is listening on port %d" % port)
-        return
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+def stop_server(port):
+    """Stops the server on `port` only if its ownership record verifies. Raises Fail otherwise."""
+    rec, problem = verify_record(port)
+    if problem:
+        if rec is not None and problem.startswith("stale"):
+            try:
+                os.remove(record_path(port))
+            except OSError:
+                pass
+            problem += " (record removed)"
+        raise Fail("not stopping anything on port %d: %s" % (port, problem))
+    pid = int(rec["pid"])
+    os.kill(pid, signal.SIGTERM)
     for _ in range(30):
-        if not listening_pids(port):
+        # gone, replaced, or no longer listening (an exited child its parent hasn't reaped yet)
+        if proc_start_time(pid) != rec["start_time"] or pid not in (listening_pids(port) or set()):
             break
         time.sleep(0.1)
     else:
-        raise Fail("port %d is still in use after SIGTERM to %s" % (port, sorted(pids)))
+        raise Fail("pid %d is still listening on port %d after SIGTERM" % (pid, port))
     try:
-        os.remove(os.path.join(state_dir(), "%d.json" % port))
+        os.remove(record_path(port))
     except OSError:
         pass
-    say("Stopped the server on port %d (pid %s)" % (port, ", ".join(map(str, sorted(pids)))))
+    say("Stopped the %s server on port %d (pid %d)" % (rec.get("kind", "?"), port, pid))
 
 
 def cmd_stop(a):
-    if not a.device and a.port is None:
-        raise Fail("give -d <device>, --port N, or both")
-    failed = None
+    if not a.device and a.server is None:
+        raise Fail("give -d <device>, --server PORT, or both")
+    failures = []
     if a.device:
-        code, out = run_catt(["-d", a.device, "stop"], capture=False)
-        if code == 0:
-            say("Stopped the cast on %s" % a.device)
-        else:
-            failed = "catt stop exited %d" % code
-    if a.port is not None:
-        kill_port(a.port)
-    if failed:
-        raise Fail(failed)
+        try:
+            code, _ = run_catt(["-d", a.device, "stop"], capture=False)
+            if code == 0:
+                say("Stopped the cast on %s" % a.device)
+            else:
+                failures.append("catt stop exited %d" % code)
+        except Fail as e:                          # e.g. catt missing: still stop the server
+            failures.append(str(e))
+    if a.server is not None:
+        try:
+            stop_server(a.server)
+        except Fail as e:
+            failures.append(str(e))
+    if failures:
+        raise Fail("; ".join(failures))
     return 0
 
 
@@ -424,8 +657,10 @@ def build_parser():
     p.add_argument("--for", dest="for_ip", metavar="DEVICE_IP")
     p.set_defaults(fn=cmd_lan_ip)
 
-    p = sub.add_parser("serve", help="serve a folder on the LAN in the background")
-    p.add_argument("dir")
+    p = sub.add_parser("serve", help="share one file (and what it references) on the LAN, in the background")
+    p.add_argument("path", help="the file to share, or a folder with --share-dir")
+    p.add_argument("--share-dir", action="store_true", help="share the whole folder (only after the user agrees)")
+    p.add_argument("--for", dest="for_ip", metavar="DEVICE_IP", help="bind to the address on the route to this device")
     p.add_argument("--port", type=int)
     p.add_argument("--bind", help="address to listen on (default: the LAN IP)")
     p.add_argument("--inject-fit", action="store_true", help="insert tv-fit.js into served .html files")
@@ -433,14 +668,17 @@ def build_parser():
 
     p = sub.add_parser("_serve")                  # internal: the background server itself
     p.add_argument("dir")
+    p.add_argument("--page")
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--bind", required=True)
     p.add_argument("--inject-fit", action="store_true")
     p.set_defaults(fn=cmd_serve_child)
 
-    p = sub.add_parser("cast", help="stop, wait, cast_site with ?v=, retry once on timeout")
+    p = sub.add_parser("cast", help="stop, wait, cast, retry once on timeout")
     p.add_argument("-d", "--device", required=True)
     p.add_argument("url")
+    p.add_argument("--media", action="store_true", help="a video/audio/image URL: catt cast, not cast_site")
+    p.add_argument("--bust", action="store_true", help="add _cast=<n> even though this URL isn't served here")
     p.set_defaults(fn=cmd_cast)
 
     for name in ("info", "status"):
@@ -448,9 +686,9 @@ def build_parser():
         p.add_argument("-d", "--device", required=True)
         p.set_defaults(fn=cmd_passthrough)
 
-    p = sub.add_parser("stop", help="stop the cast and/or the server on a port")
+    p = sub.add_parser("stop", help="stop the cast and/or a server this skill started")
     p.add_argument("-d", "--device")
-    p.add_argument("--port", type=int)
+    p.add_argument("--server", type=int, metavar="PORT", help="stop the server on PORT if its ownership record verifies")
     p.set_defaults(fn=cmd_stop)
     return ap
 

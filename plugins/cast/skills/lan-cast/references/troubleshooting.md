@@ -27,12 +27,25 @@ result as proof.
 ## Stopping
 
 ```bash
-python3 scripts/castctl.py stop -d "<device>" --port <port>
+python3 scripts/castctl.py stop -d "<device>" --server <port>
 ```
 
-It kills the server **by port**: it asks `lsof` (or `/proc` on Linux) which PID is
-LISTENing on that port and sends it SIGTERM. Never use a broad `pkill -f <pattern>`. It can
-also match the shell that runs the command, or someone else's process.
+It stops the cast, then the server **only if its ownership record verifies**. Every server
+`castctl.py serve` or cast-present's `companion.py` starts writes
+`$XDG_RUNTIME_DIR/lan-cast/<port>.json` (PID, OS start time, bind address, port). `stop`
+signals that PID only when it is alive, has the same start time, and is the one listening on
+the port. Otherwise it prints why and signals nothing:
+
+| Message | Meaning | What to do |
+| :-- | :-- | :-- |
+| `no ownership record` | This skill didn't start whatever is on that port. | Leave it alone. If the user wants it stopped, they stop it. |
+| `stale record: pid … is gone` | The server already exited; the record is removed. | Nothing. |
+| `… is now a different process` | The PID was reused by another program. | Nothing: don't signal it. |
+| `… is not the process listening` / `ambiguous` | Another program took the port. | Leave it alone and tell the user. |
+
+If the device stop fails (device off, catt missing), the server stop still runs, and the exit
+code is non-zero. Never stop a server by port with `kill "$(lsof -ti …)"` or `pkill -f`: the
+port may belong to someone else by now.
 
 A server started as a background job reports exit code 143 when it is killed. That's the
 normal SIGTERM, not a failure.
