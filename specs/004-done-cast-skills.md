@@ -368,6 +368,33 @@ manual acceptance step in the PR body.
   inside the skill folder. They were removed in a follow-up commit, and `.gitignore` now
   ignores `__pycache__/` and `*.pyc`.
 
+### Review round (2026-12-19 review, fixed 2026-12-28)
+
+Both PRs got a request-changes review. The spec's Decision now carries the resolutions (table
+R1–R6), and the code follows it:
+
+- **R1 scoped sharing.** `castctl.py serve <file>` follows `src`/`href`/`srcset`/`poster`,
+  inline and `<style>` `url()`, and `url()` inside referenced CSS, all inside the page's
+  folder. `HEAD` gets the same check as `GET`. `/` is 404 in single-file mode.
+- **R2 ownership.** The server process writes its own record, so the PID and start time are its
+  own rather than the launcher's. Start time is `/proc/<pid>/stat` field 22 on Linux (`ps -o
+  lstart=` elsewhere). Listener lookup prefers `/proc` and falls back to `lsof`; if neither is
+  available, stop refuses. Stop waits until the PID no longer listens, which also covers an
+  exited child that its parent hasn't reaped yet.
+- **R3 preflight.** This is procedure in the two `SKILL.md` files. The testable parts are
+  tested: a failed retry exits non-zero, a failing or missing `catt` still lets
+  `stop --server` stop the server, and `castctl.py stop --server` stops a real companion
+  process through its record.
+- **R4/R5 external URLs.** `served_by_us()` checks the URL's port against a verified record
+  and its host against the recorded bind address. `--media` uses `catt cast`.
+- **R6 speed taps.** The first version of the delayed-reply browser check had a regex escape
+  inside a template string that broke the fetch wrapper, so it proved nothing. It was fixed
+  and confirmed to fail on the pre-fix remote (ends at 3 s, 10/18) and pass on the fixed one
+  (5 s, 18/18 on three runs).
+
+Tests now: 47 unit tests (23 for the companion server, 24 for `castctl.py`) and 18 browser
+checks, all passing.
+
 ### Deferred, for a human to file as a new spec
 
 - **Make the marketplace agy-compatible**, so that `agy plugin install <plugin>@moacyr-skills`
@@ -386,7 +413,9 @@ stacked on the spec PR #28:
 4. Marketplace and README registration.
 5. Tests.
 6. The eval fix (`.pyc` cleanup).
-7. This doing→done commit.
+7. The doing→done commit.
+8. Review round: the spec update (cherry-picked from #28), then one commit each for lan-cast,
+   cast-present, the remote, and the README, and this notes update.
 
 Each commit is one concern, and none rewrote history. The only divergence is the stray
 bytecode in commits 3 and 5, which commit 6 fixed.
