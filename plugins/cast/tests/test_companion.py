@@ -6,6 +6,8 @@ import http.client
 import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -242,6 +244,49 @@ class CompanionTest(unittest.TestCase):
         b = os.path.join(PLUGIN, "skills", "cast-present", "scripts", "tv-fit.js")
         with open(a, "rb") as fa, open(b, "rb") as fb:
             self.assertEqual(fa.read(), fb.read(), "tv-fit.js copies drifted apart")
+
+
+class OwnershipTest(unittest.TestCase):
+    """The companion as a real process: it writes the ownership record lan-cast's stop checks."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = dict(os.environ, XDG_RUNTIME_DIR=self.tmp)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.rec = os.path.join(self.tmp, "lan-cast", "%d.json" % self.port)
+        self.proc = subprocess.Popen(
+            [sys.executable, os.path.join(PLUGIN, "skills", "cast-present", "scripts", "companion.py"),
+             DECK, "--bind", "127.0.0.1", "--port", str(self.port), "--token", TOKEN],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(self.proc.wait)
+        self.addCleanup(lambda: self.proc.poll() is None and self.proc.kill())
+        self.addCleanup(self.proc.stdout.close)
+        for _ in range(100):
+            if os.path.exists(self.rec):
+                break
+            time.sleep(0.05)
+
+    def test_start_writes_a_record_with_its_own_pid_and_sigterm_removes_it(self):
+        with open(self.rec) as f:
+            rec = json.load(f)
+        self.assertEqual((rec["kind"], rec["pid"], rec["bind"], rec["port"]),
+                         ("cast-present", self.proc.pid, "127.0.0.1", self.port))
+        self.assertTrue(rec["start_time"])
+        self.proc.terminate()
+        self.proc.wait(timeout=5)
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_lan_cast_stop_server_stops_the_companion(self):
+        castctl = os.path.join(PLUGIN, "skills", "lan-cast", "scripts", "castctl.py")
+        r = subprocess.run([sys.executable, castctl, "stop", "--server", str(self.port)], env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Stopped the cast-present server on port %d" % self.port, r.stdout)
+        self.assertIsNotNone(self.proc.wait(timeout=5))
+        self.assertFalse(os.path.exists(self.rec))
 
 
 if __name__ == "__main__":

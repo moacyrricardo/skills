@@ -19,34 +19,48 @@ the `cast` plugin. Don't re-implement casting here.
 
 ## Procedure
 
+Nothing is served until the preflight (steps 1–3) has passed. Once the companion is running,
+**every exit path ends with step 7**: a failed cast, a declined device, or the end of the talk.
+
 1. **Check the deck against the contract** in `references/deck-contract.md`: `section.slide`
    elements, the shell's `.stage`/`.viewport`, and a `#N` hash that selects a slide. If it
    doesn't fit, tell the user what is missing, and don't cast it. A deck made by
    rich-html's `presentation` fits.
 
-2. **Start the companion in the background**, with its output going to a log file:
+2. **Check that `lan-cast` is installed** (it ships in the same `cast` plugin). If it isn't,
+   tell the user to install the `cast` plugin and stop here.
+
+3. **Run `lan-cast`'s preflight** (its steps 1–3): `castctl.py ensure`, `castctl.py devices`,
+   `castctl.py info -d "<device>"`, and the user's OK to interrupt what's playing. If any of
+   these fails or the user declines, stop: nothing has been served. Note the device's IP.
+
+4. **Start the companion in the background**, bound to the address on the route to that device
+   (`castctl.py lan-ip --for <device-ip>`), with its output going to a log file:
 
    ```bash
-   python3 scripts/companion.py <deck.html> [--port 8765] [--seconds 15] [--play] > <log> 2>&1 &
+   python3 scripts/companion.py <deck.html> --bind <lan-ip> [--port 8765] [--seconds 15] [--play] > <log> 2>&1 &
    ```
 
-   The first lines of the log show the deck title, the slide count, and these URLs:
+   The first lines of the log show the deck title, the slide count, these URLs, and the
+   ownership record it wrote:
 
    ```
    Deck:   <title> (8 slides)
    TV:     http://<lan-ip>:<port>/tv?v=<n>     <- cast this (lan-cast)
    Remote: http://<lan-ip>:<port>/remote?k=<token>     <- open on a phone
    Short:  http://<lan-ip>:<port>/r     (redirects to the remote with its token)
+   Static: <n> file(s) the deck references
+   Owner:  <state dir>/lan-cast/<port>.json
    ```
 
-   It binds to this machine's LAN address. Pass `--bind <addr>` to pick another interface (see
-   `lan-cast`'s `lan-ip --for`). `--no-static` stops it serving any file next to the deck.
+   It serves only the files the deck references; `--no-static` serves none. If the port is
+   taken, it exits with "cannot listen": pick another `--port`, never stop whatever holds it.
 
-3. **Cast the TV URL by following the `lan-cast` skill**: find the device (its step 2), check
-   what is playing and get the user's OK (step 3), then cast the printed `TV:` URL (step 5). Skip
-   `lan-cast`'s `serve` step, because the companion is already the server.
+5. **Cast the printed `TV:` URL with `lan-cast`'s step 5** (`castctl.py cast`). Skip its
+   `serve` step: the companion is the server. If the cast fails after its retry, tell the user
+   and go to step 7.
 
-4. **Give the user the remote URL** (or the short `/r` one), to open on a phone on the same
+6. **Give the user the remote URL** (or the short `/r` one), to open on a phone on the same
    Wi-Fi. Then **verify from the companion's log**. From the device's IP, look for:
    - `GET /tv?v=…`: the TV loaded the deck.
    - `GET /size?w=…&h=…&reflow=0&k=0.7…`: the fit worked. `reflow=1` or `vh=0` means it didn't.
@@ -58,11 +72,13 @@ the `cast` plugin. Don't re-implement casting here.
    `cmd {"action": "next"} -> slide 2, paused, 15s`. A `cmd refused` line means a page without
    the token is trying to drive the deck.
 
-5. **Stop** when the talk is over. Stop the cast through `lan-cast`, using its `stop` with the
-   device and `--port <companion port>`. That also kills the companion by port.
+7. **Stop**: `python3 <lan-cast>/scripts/castctl.py stop -d "<device>" --server <port>`. It
+   stops the cast, then the companion, checked against the companion's ownership record. If
+   the device stop fails, the companion is still stopped; if the record doesn't verify, nothing
+   is signalled and the reason is printed. Ctrl-C also works when it runs in a terminal.
 
 Edits to the deck file are picked up on the next load. To show them, re-cast `/tv` (`lan-cast`'s
-`cast` bumps `?v=` on its own), then reload the remote.
+`cast` adds a fresh `_cast=` on its own, because the companion has an ownership record), then reload the remote.
 
 ## What to tell the user
 

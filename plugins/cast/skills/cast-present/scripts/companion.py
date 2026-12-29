@@ -30,7 +30,10 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
 import socket
+import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -419,6 +422,51 @@ def make_server(deck_path, bind, port, seconds=15, playing=False, token=None, se
     return httpd
 
 
+# ---------------------------------------------------------------- ownership record
+# The same file format as lan-cast's castctl.py (the skills share no code, the format is the
+# contract): `castctl.py stop --server <port>` stops this server only if the record verifies.
+
+def record_path(port):
+    base = os.environ.get("XDG_RUNTIME_DIR") or os.path.join(tempfile.gettempdir(), "lan-cast-%d" % os.getuid())
+    d = os.path.join(base, "lan-cast")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "%d.json" % port)
+
+
+def proc_start_time(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return "proc:" + f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        pass
+    if sys.platform.startswith("linux"):
+        return None
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    out = r.stdout.strip()
+    return "ps:" + out if r.returncode == 0 and out else None
+
+
+def write_record(bind, port, deck):
+    rec = {"kind": "cast-present", "pid": os.getpid(), "start_time": proc_start_time(os.getpid()),
+           "bind": bind, "port": port, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+           "deck": os.path.abspath(deck)}
+    path = record_path(port)
+    with open(path + ".tmp", "w") as f:
+        json.dump(rec, f)
+    os.replace(path + ".tmp", path)
+    return path
+
+
+def remove_own_record(port):
+    try:
+        with open(record_path(port)) as f:
+            if json.load(f).get("pid") == os.getpid():
+                os.remove(record_path(port))
+    except (OSError, ValueError):
+        pass
+
+
 def lan_ip():
     """The address on the default route (a UDP connect sends no packet)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -462,8 +510,11 @@ def main():
     print("Remote: %s/remote?k=%s     <- open on a phone" % (base, app.token))
     print("Short:  %s/r     (redirects to the remote with its token)" % base)
     print("Static: %s" % ("off" if a.no_static else "%d file(s) the deck references" % len(d["static"])))
+    rec = write_record(bind, a.port, a.deck)
+    print("Owner:  %s   (stop with: castctl.py stop -d <device> --server %d)" % (rec, a.port))
     print("The token keeps casual visitors out; it is not security. Use a trusted network. Ctrl-C to stop.")
     sys.stdout.flush()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -471,6 +522,7 @@ def main():
     finally:
         app.stopping = True
         httpd.server_close()
+        remove_own_record(a.port)
 
 
 if __name__ == "__main__":

@@ -41,7 +41,14 @@ companion.py <deck.html> [--port 8765] [--bind <addr>] [--seconds 15] [--play]
 ```
 
 `--token` defaults to a random `secrets.token_urlsafe(16)` per run. `--bind` defaults to the
-address on the default route.
+address on the default route; the skill passes the address on the route to the chosen device.
+
+## Ownership record
+
+At start-up the companion writes `${XDG_RUNTIME_DIR:-$TMPDIR/lan-cast-<uid>}/lan-cast/<port>.json`:
+`{kind: "cast-present", pid, start_time, bind, port, started_at, deck}`, in the same format
+as lan-cast's `castctl.py serve`. It removes the record on a clean exit (Ctrl-C, SIGTERM).
+`castctl.py stop --server <port>` uses it to stop this server and nothing else.
 
 ## Liveness on the remote
 
