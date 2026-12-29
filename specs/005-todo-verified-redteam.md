@@ -99,11 +99,25 @@ skills (5daea95), and `cast` was built as plain Agent Skills (004).
   - **Claude Code:** the orchestrator spawns `spec-workflow:spec-redteamer` /
     `spec-workflow:spec-challenger`.
   - **agy:** `agy plugin install` converts the agent files into subagents. The converter drops
-    `model`, so there the passes run on agy's model.
+    `model`, so agy's model is set as D6a says.
   - **Codex:** no agent files. `redteam-verified` tells the user to run each pass as a separate
     session (or pane) on the named files.
 
   The skill text says this, so no harness silently runs both passes in one context.
+
+- **D6a. Each harness has its own pinned model for both passes.** Fable exists only in Claude
+  Code, so `redteam-verified` carries one table and applies it the way each harness allows:
+
+  | Harness | Model (both passes) | How it is applied | Enforced? |
+  |---|---|---|---|
+  | Claude Code | `fable` | `model:` in the two agent files (D5) | yes |
+  | agy | `gemini-4-neon-xhigh` | When agy's swarm spawns the passes: `model: "gemini-4-neon-xhigh"` on each worker. In a manual pane: `agy --model gemini-4-neon-xhigh`. | swarm: yes; pane: by command |
+  | Codex | `gpt-6.3-astra`, reasoning effort `high` | A shipped profile, `spec-redteam.config.toml` (`model = "gpt-6.3-astra"`, `model_reasoning_effort = "high"`), copied to `$CODEX_HOME/` once. Each pass runs as `codex -p spec-redteam "…"`. | by command |
+
+  The skill prints the exact per-pass command for agy panes and for Codex. This is the only
+  place model ids appear outside the agent files, so changing one means editing one row. If the
+  pinned model is unavailable (`agy models` / Codex rejects the id), the skill says so and uses
+  the session model; it never silently substitutes another pinned id.
 
 - **D7. `rich-html` stays optional.** The plugin.json `dependencies` are left alone. If
   `/rich-html:decide` isn't available, `redteam-verified` writes the decisions as one markdown
@@ -122,7 +136,8 @@ Files (all under `plugins/spec-workflow/`):
 | `commands/redteam.md` | removed (moved) |
 | `skills/redteam/SKILL.md` | new: frontmatter `name: redteam` + the current command body. `${CLAUDE_PLUGIN_ROOT}/skills/spec-conventions/SKILL.md` becomes a relative reference (`../spec-conventions/SKILL.md`) so other harnesses resolve it; "Usage" names the skill instead of `$ARGUMENTS` |
 | `skills/redteam-challenge/SKILL.md` | new: D3 |
-| `skills/redteam-verified/SKILL.md` | new: D4, D6, D7 |
+| `skills/redteam-verified/SKILL.md` | new: D4, D6, D6a (the model table), D7 |
+| `skills/redteam-verified/references/spec-redteam.config.toml` | new: the Codex profile from D6a; the skill tells the user to copy it to `$CODEX_HOME/` |
 | `agents/spec-redteamer.md` | new: D5 |
 | `agents/spec-challenger.md` | new: D5 |
 | `.claude-plugin/plugin.json` | version 0.3.0, description |
@@ -177,7 +192,10 @@ changed after auto mode reviewed it".
    lists `redteam`, `redteam-challenge`, `redteam-verified`.
 3. agy: `agy plugin install ./plugins/spec-workflow` converts it with 3+ skills and 2 agents, and
    the converted copy validates. This installs into the owner's agy config, so it's a manual
-   acceptance step.
+   acceptance step. Also manual: one pass run with `--model gemini-4-neon-xhigh` reports that
+   model.
+3a. Codex: with the profile copied, `codex -p spec-redteam` starts on `gpt-6.3-astra` at high
+   effort (shown in the status line).
 4. Dogfood: run `/spec-workflow:redteam-verified 005` on this spec and keep its tallies in
    `specs/005-assets/`. Expect both subagents to report `claude-fable-5-2` in their transcripts.
 
@@ -195,4 +213,7 @@ changed after auto mode reviewed it".
   D7's markdown fallback covers the decide page.
 - **Codex's own multi-agent feature (`multi_agent_v2`) is untested.** If it can spawn isolated
   passes, D6's "separate sessions" for Codex could later become automatic.
-- **No Fable in agy or Codex.** The model pin is Claude-only by construction.
+- **The pin is enforced only in Claude Code and in agy's swarm.** In agy panes and in Codex the
+  skill hands over the right command but can't stop a pass from running on another model. The
+  agy and Codex picks (D6a) are the owner's choice as of 2026-12-29, not a measured comparison
+  with Fable.
