@@ -84,9 +84,18 @@ r = await remote(rm); ok(r[4].includes('Pause'), 'play shows Pause');
 await sleep(2000); t = await tvSlide(tv); ok(t[1] === 6, `auto-advance at 2 s: TV on ${t[1]} after ${Date.now() - t0} ms`);
 await sleep(2000); t = await tvSlide(tv); r = await remote(rm); ok(t[1] === 7 && r[0] === '7 / 8', 'TV and remote agree after 2nd tick: ' + t[1] + ' / ' + r[0]);
 await shot(rm, '3-remote-playing');
-// speed up to 5 s while playing: next tick should wait ~5 s
-await ev(rm, `document.getElementById('faster').click()`); await ev(rm, `document.getElementById('faster').click()`); await sleep(400);
-r = await remote(rm); ok(r[3].startsWith('5 s'), 'speed + → 5 s: ' + r[3]);
+// speed up to 5 s while playing, with two rapid taps whose replies are slow (a phone on bad
+// Wi-Fi): the second tap must build on the first (2 → 3 → 5), not on the stale reply (2 → 3, 3).
+await ev(rm, `(function(){ var f = window.fetch; window.__realFetch = f;
+  window.fetch = function(u, o){ return f(u, o).then(function(r){
+    return String(u).indexOf('/api/cmd') >= 0 ? new Promise(function(ok){ setTimeout(function(){ ok(r); }, 600); }) : r; }); }; })()`);
+// both taps in one task, so no state update can arrive between them
+await ev(rm, `(function(){ var b = document.getElementById('faster'); b.click(); b.click(); })()`);
+let srv = null;
+for (let i = 0; i < 40; i++) { srv = await (await fetch(B + '/api/state')).json(); if (srv.seconds === 5) break; await sleep(100); }
+await sleep(1500); srv = await (await fetch(B + '/api/state')).json();   // settled: no late 3 after the 5
+await ev(rm, `window.fetch = window.__realFetch; 0`); await sleep(300);
+r = await remote(rm); ok(srv.seconds === 5 && r[3].startsWith('5 s'), `rapid speed taps with delayed replies → 5 s (server ${srv.seconds}, remote ${r[3]})`);
 await sleep(3000); t = await tvSlide(tv); ok(t[1] === 7, 'still slide 7 after 3 s at 5 s/slide');
 await sleep(2600); t = await tvSlide(tv); ok(t[1] === 8, 'slide 8 after ~5 s');
 await sleep(5200); t = await tvSlide(tv); ok(t[1] === 1, 'auto-advance loops back to slide 1 after the last');
