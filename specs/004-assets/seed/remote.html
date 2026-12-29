@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111">
+<title>Remote</title>
+<style>
+  :root{ --bg:#111418; --fg:#eef1f4; --muted:#9aa4ae; --card:#1c2128; --border:#2d343d; --accent:#4fb3ff; --go:#2f9e5b; }
+  @media (prefers-color-scheme:light){ :root{ --bg:#f5f6f8; --fg:#15191e; --muted:#5d6670; --card:#fff; --border:#d8dde3; --accent:#0a6fc2; --go:#23804a; } }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; background:var(--bg); color:var(--fg); font:17px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  body{ padding:12px 14px calc(16px + env(safe-area-inset-bottom)); max-width:640px; margin:0 auto; }
+  header{ display:flex; justify-content:space-between; align-items:baseline; gap:8px; font-size:14px; color:var(--muted); }
+  #deck-title{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #conn{ flex:none; } #conn.ok{ color:var(--go); } #conn.bad{ color:#e5534b; }
+  .now{ margin:10px 0 12px; }
+  #over{ font-size:13px; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); min-height:1em; }
+  #title{ font-size:21px; font-weight:650; margin:4px 0 0; }
+  #counter{ font-variant-numeric:tabular-nums; color:var(--muted); font-size:15px; margin-top:4px; }
+  button{ font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--border); border-radius:14px;
+          cursor:pointer; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  button:active{ transform:scale(.97); }
+  button:disabled{ opacity:.4; }
+  .nav{ display:grid; grid-template-columns:1fr 1.4fr; gap:10px; }
+  .nav button{ min-height:110px; font-size:24px; font-weight:700; }
+  #next{ background:var(--accent); color:#fff; border-color:transparent; }
+  .play{ display:grid; grid-template-columns:1.2fr 1fr; gap:10px; margin-top:10px; align-items:stretch; }
+  #toggle{ min-height:64px; font-size:19px; font-weight:650; }
+  #toggle.on{ background:var(--go); color:#fff; border-color:transparent; }
+  .speed{ display:flex; align-items:center; justify-content:space-between; border:1px solid var(--border);
+          border-radius:14px; background:var(--card); padding:4px; }
+  .speed button{ width:48px; height:54px; font-size:26px; border:0; background:transparent; }
+  .speed output{ text-align:center; font-variant-numeric:tabular-nums; font-size:19px; font-weight:650; line-height:1.1; }
+  .speed small{ display:block; font-size:12px; font-weight:400; color:var(--muted); }
+  .bar{ height:4px; background:var(--border); border-radius:2px; margin-top:8px; overflow:hidden; }
+  #fill{ height:100%; width:0; background:var(--go); }
+  h3{ font-size:13px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:18px 0 6px; font-weight:600; }
+  #notes{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px 14px; font-size:18px;
+          white-space:pre-wrap; min-height:3em; }
+  #notes.none{ color:var(--muted); font-style:italic; }
+  #list{ list-style:none; margin:0; padding:0; }
+  #list button{ width:100%; text-align:left; border-radius:10px; padding:10px 12px; margin:0 0 6px; font-size:15px;
+                display:flex; gap:10px; }
+  #list button .n{ flex:none; width:1.8em; color:var(--muted); font-variant-numeric:tabular-nums; }
+  #list button.cur{ border-color:var(--accent); box-shadow:inset 3px 0 0 var(--accent); }
+  #err{ color:#e5534b; font-size:14px; min-height:1em; margin-top:6px; }
+</style>
+</head>
+<body>
+  <header><span id="deck-title">…</span><span id="conn">connecting…</span></header>
+
+  <div class="now">
+    <div id="over"></div>
+    <div id="title">…</div>
+    <div id="counter">– / –</div>
+  </div>
+
+  <div class="nav">
+    <button id="prev" aria-label="Previous slide">‹ Previous</button>
+    <button id="next" aria-label="Next slide">Next ›</button>
+  </div>
+
+  <div class="play">
+    <button id="toggle">▶ Play</button>
+    <div class="speed" role="group" aria-label="Seconds per slide">
+      <button id="slower" aria-label="Fewer seconds">−</button>
+      <output id="secs">15 s<small>per slide</small></output>
+      <button id="faster" aria-label="More seconds">+</button>
+    </div>
+  </div>
+  <div class="bar"><div id="fill"></div></div>
+  <div id="err" role="status"></div>
+
+  <h3>Speaker notes</h3>
+  <div id="notes" class="none" aria-live="polite">No notes for this slide.</div>
+
+  <h3>Slides</h3>
+  <ol id="list"></ol>
+
+<script>
+(function(){
+  var $ = function(id){ return document.getElementById(id); };
+  var deck = {slides: []}, state = null, stateAt = 0, lastMsg = 0;
+  var STEPS = [2, 3, 5, 8, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
+
+  function send(cmd){
+    $('err').textContent = '';
+    fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(cmd)})
+      .then(function(r){ return r.json(); })
+      .then(function(s){ if (s.error) $('err').textContent = s.error; else render(s); })
+      .catch(function(){ $('err').textContent = 'Could not reach the server.'; });
+  }
+
+  function loadDeck(){
+    return fetch('/api/deck', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(d){
+      deck = d;
+      $('deck-title').textContent = d.title || 'Deck';
+      var ol = $('list'); ol.innerHTML = '';
+      d.slides.forEach(function(s, i){
+        var li = document.createElement('li'), b = document.createElement('button');
+        var n = document.createElement('span'); n.className = 'n'; n.textContent = s.n;
+        var t = document.createElement('span'); t.textContent = s.title;
+        b.appendChild(n); b.appendChild(t);
+        b.addEventListener('click', function(){ send({action:'go', n: i + 1}); window.scrollTo({top:0, behavior:'smooth'}); });
+        li.appendChild(b); ol.appendChild(li);
+      });
+      if (state) render(state, true);
+    });
+  }
+
+  function render(s, force){
+    if (state && !force && s.rev < state.rev) return;          // stale reply
+    if (state && s.count !== state.count) loadDeck();          // deck file changed
+    state = s; stateAt = Date.now();
+    var sl = deck.slides[s.slide] || {title: 'Slide ' + (s.slide + 1), over: '', notes: ''};
+    $('over').textContent = sl.over || '';
+    $('title').textContent = sl.title;
+    $('counter').textContent = (s.slide + 1) + ' / ' + s.count;
+    $('notes').textContent = sl.notes || 'No notes for this slide.';
+    $('notes').className = sl.notes ? '' : 'none';
+    $('prev').disabled = s.slide === 0;
+    $('toggle').textContent = s.playing ? '❚❚ Pause' : '▶ Play';
+    $('toggle').className = s.playing ? 'on' : '';
+    $('secs').firstChild.nodeValue = s.seconds + ' s';
+    var btns = $('list').querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('cur', i === s.slide);
+    conn();
+  }
+
+  function conn(){
+    var c = $('conn'), alive = Date.now() - lastMsg < 20000;
+    if (!alive){ c.textContent = 'server lost'; c.className = 'bad'; return; }
+    var tv = state && state.tv_age != null && state.tv_age < 25;
+    c.textContent = tv ? 'TV connected' : 'TV not connected';
+    c.className = tv ? 'ok' : '';
+    c.title = state && state.tv_size ? 'TV window ' + state.tv_size : '';
+  }
+
+  // progress bar of the server's timer, interpolated between updates
+  (function tick(){
+    if (state && state.playing && state.remaining != null){
+      var left = state.remaining - (Date.now() - stateAt) / 1000;
+      $('fill').style.width = Math.max(0, Math.min(100, (1 - left / state.seconds) * 100)) + '%';
+    } else $('fill').style.width = '0';
+    requestAnimationFrame(tick);
+  })();
+
+  $('prev').addEventListener('click', function(){ send({action:'prev'}); });
+  $('next').addEventListener('click', function(){ send({action:'next'}); });
+  $('toggle').addEventListener('click', function(){ send({action: state && state.playing ? 'pause' : 'play'}); });
+  function nudge(d){
+    var cur = state ? state.seconds : 15, i;
+    if (d > 0){ for (i = 0; i < STEPS.length && STEPS[i] <= cur; i++); send({action:'speed', seconds: STEPS[Math.min(i, STEPS.length - 1)]}); }
+    else { for (i = STEPS.length - 1; i >= 0 && STEPS[i] >= cur; i--); send({action:'speed', seconds: STEPS[Math.max(i, 0)]}); }
+  }
+  $('slower').addEventListener('click', function(){ nudge(-1); });
+  $('faster').addEventListener('click', function(){ nudge(1); });
+
+  function poll(){
+    fetch('/api/state', {cache:'no-store'}).then(function(r){ return r.json(); })
+      .then(function(s){ lastMsg = Date.now(); render(s); }, function(){})
+      .then(function(){ setTimeout(poll, 500); });
+  }
+  function listen(){
+    if (!window.EventSource) return poll();
+    var es = new EventSource('/api/events'), got = false;
+    es.addEventListener('state', function(e){ got = true; lastMsg = Date.now(); render(JSON.parse(e.data)); });
+    es.onmessage = function(){ lastMsg = Date.now(); };
+    es.onopen = function(){ lastMsg = Date.now(); };
+    setTimeout(function(){ if (!got){ es.close(); poll(); } }, 4000);
+  }
+  // keepalive comments don't fire events, so refresh "TV connected" from a cheap poll too
+  setInterval(function(){
+    fetch('/api/state', {cache:'no-store'}).then(function(r){ return r.json(); })
+      .then(function(s){ lastMsg = Date.now(); render(s); }, function(){ conn(); });
+  }, 5000);
+
+  loadDeck().then(listen, function(){ $('err').textContent = 'Could not load the deck.'; listen(); });
+})();
+</script>
+</body>
+</html>
