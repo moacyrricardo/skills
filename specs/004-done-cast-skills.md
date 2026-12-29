@@ -64,6 +64,20 @@ Rules that apply to both:
   throwaway venv the way the guide's step 1 does it. Nothing system-wide.
 - **Casting interrupts whatever the screen is showing**, so the skills check what is playing
   (`catt info`) and get the user's OK before the first cast to a device in a session.
+- **Preflight before anything is served.** `catt` is provisioned, the device is found and
+  checked, and the user has agreed to the interruption *before* any server starts. A missing
+  tool, an empty scan or a declined cast ends the run with nothing listening.
+- **Share only what was asked for.** Casting one local page serves that page and the local
+  files it references, nothing else from its folder. Serving a whole folder needs the user's
+  explicit OK and a flag that says so.
+- **Stop only what this run started.** Every server either skill starts writes an ownership
+  record. Stopping verifies the record against the live process before sending a signal, and
+  refuses when the record is missing, stale or ambiguous. Nothing is ever stopped "by port".
+- **Every abort cleans up.** If the cast fails, is declined, or the device stop errors, the
+  server this run started is still stopped.
+- **Leave other people's URLs alone.** A URL this plugin doesn't serve is cast byte for byte:
+  no cache-busting parameter, no reordered query. "The device accepted the command" and "the
+  viewer sees it" are reported as different things.
 
 Fix the report's open items while porting:
 
@@ -76,6 +90,17 @@ Fix the report's open items while porting:
 | 5 | Title fallback | Add `.big` / the first paragraph after `.over`. Notes stay plain text. |
 | 6 | `remote.html` placement | Keep it as its own file in `cast-present/scripts/`. A skill folder is installed whole, so this is safe. |
 | 7 | QR code | Out of scope (see Known Gaps). Print the URL, plus the short form `http://<ip>:<port>/r`, which redirects to the tokenised remote. |
+
+Review of PR #28 / #29 (2026-12-19), resolved 2026-12-28:
+
+| # | Finding | Decision |
+| :-- | :-- | :-- |
+| R1 | Casting one page served its whole folder | `castctl.py serve <file>` serves the file plus the local files it references (same allowlist as the companion). `--share-dir` serves the folder and is only used after the user agrees to it. |
+| R2 | Stop could hit an unrelated listener on a reused port | Ownership records for both servers (below). `stop` verifies PID, start time and listening address, and refuses otherwise. |
+| R3 | The companion published the deck before preflight; aborts left it running | `cast-present` runs `lan-cast`'s preflight (ensure → devices → info → consent) first, binds to the route for that device, and stops its own server on every abort. Device-stop errors never skip local cleanup. |
+| R4 | External URLs had no verification path | Local pages: verify by the device's `GET` in the server log. External URLs: ask the viewer to confirm, otherwise report "sent, not verified". Stopping an external cast stops the device only. |
+| R5 | `?v=` cache-busting rewrote external queries | Cache-busting only for URLs this run serves (or `--bust`), as an appended `_cast=<n>` that keeps the existing query and fragment verbatim. Everything else is cast exactly as given. |
+| R6 | Rapid speed taps on the remote raced | The remote keeps a pending target and sends nudges one at a time; the browser test delays replies and waits for the intended value. |
 
 ## Implementation
 
@@ -93,8 +118,8 @@ plugins/cast/
 │   │   └── references/
 │   │       ├── setup.md              # guide §1: catt in a venv
 │   │       ├── devices.md            # guide §2: scan, mDNS, eureka_info, other device types
-│   │       ├── receiver-quirks.md    # guide §5, §5b, §6: stop first, retry, ?v=, 959×539, no keys
-│   │       └── troubleshooting.md    # firewall, "trust the server log", kill by port (§4, §7)
+│   │       ├── receiver-quirks.md    # guide §5, §5b, §6: stop first, retry, cache-busting, 959×539, no keys
+│   │       └── troubleshooting.md    # firewall, "trust the server log", ownership-checked stop (§4, §7)
 │   └── cast-present/
 │       ├── SKILL.md
 │       ├── scripts/
@@ -121,16 +146,26 @@ lines next to the existing "Install in Codex" section.
 `SKILL.md` frontmatter has `name: lan-cast` and a description that fires on "cast / show / put
 … on the TV / Chromecast / Google TV / Nest Hub". The body is the procedure:
 
+Steps 1–3 are the **preflight**. Nothing is served until they have all passed. If any fails or
+the user declines, stop there: nothing is running yet.
+
 1. Make sure `catt` is available (`castctl.py ensure`).
 2. Find the device (`castctl.py devices`). If the user names a device that isn't in the list,
    show the closest names. Screens only, since `catt scan` also lists speakers.
 3. Check what the device is playing (`castctl.py info -d <device>`), and ask the user before
    interrupting it.
-4. If the target is a local file, serve its folder (`castctl.py serve`).
-5. Cast (`castctl.py cast`), which does stop → wait → cast → one retry on timeout, and adds
-   `?v=<n>`.
-6. Verify from the server log (a `GET` from the device's IP), not from catt's output.
-7. Stop (`castctl.py stop`, then kill the server by port).
+4. If the target is a local file, serve it (`castctl.py serve <file> --for <device-ip>`). That
+   shares the file and the local files it references. Ask before using `--share-dir`.
+5. Cast (`castctl.py cast`), which does stop → wait → cast → one retry on timeout. It adds a
+   cache-busting `_cast=<n>` only to URLs this run serves. A failed cast exits non-zero: go to
+   step 7.
+6. Verify. For a page this run serves: a `GET` from the device's IP in the server log. For an
+   external URL or media: there is no log, so ask the viewer whether it shows (and plays). If
+   nobody can check, report "sent to the device, not verified". Never report catt's "Casting…"
+   as success.
+7. Stop (`castctl.py stop -d <device> [--server <port>]`). It stops the device, then the server
+   this run started, checked against its ownership record. A device error doesn't skip the
+   server stop. For an external URL there is no server: stop the device only.
 
 `references/` holds the guide's detail, split by topic, so the `SKILL.md` stays short. Use
 placeholders only: no real IPs and no device names from this network.
@@ -143,10 +178,21 @@ reason on failure:
 | `ensure` | Finds `catt` on PATH, then in `$CAST_VENV` (default `${XDG_CACHE_HOME:-~/.cache}/lan-cast/venv`). If neither has it, creates that venv and pip-installs `catt`. Prints the path. |
 | `devices [--json]` | `catt scan`, parsed to `{ip, name, model, screen}`. `screen` is false for known audio-only models (Nest Mini, Google Home, Chromecast Audio, groups). |
 | `lan-ip [--for <device-ip>]` | The address on the route to the device (or the default route). It uses a UDP-connect trick and sends no packet. |
-| `serve <dir> [--port N]` | Starts `http.server` on the LAN IP in the background. Writes the PID and port to `$XDG_RUNTIME_DIR/lan-cast/<port>.json` and prints the URL. Refuses to serve `/`, `$HOME` or `/tmp` themselves. |
-| `cast -d <device> <url>` | `stop`, waits 2 s, runs `cast_site <url with ?v=>`, and retries once on `RequestTimeout`. |
-| `info -d <device>` / `status -d <device>` | Pass-through to catt. |
-| `stop -d <device> [--port N]` | `catt stop`. With `--port`, it also kills the server listening on that port (by port, never `pkill -f`). |
+| `serve <file> [--for <device-ip>] [--port N] [--share-dir]` | Starts a stdlib server in the background, bound to the address on the route to the device. It serves `<file>` and the local files it references (`src`, `href`, CSS `url()`, resolved inside its folder); anything else is 404. `--share-dir` serves the whole folder instead and still refuses `/`, `$HOME` and `/tmp`. Writes an ownership record and prints the URL. |
+| `cast -d <device> <url> [--media] [--bust]` | `stop`, waits 2 s, runs `cast_site` (or `cast` with `--media`), and retries once on `RequestTimeout`. Exits non-zero after a failed retry. Adds `_cast=<n>` only when the URL is served by a server with a live ownership record, or with `--bust`; it is appended to the original query string, which is otherwise kept verbatim with its fragment. Prints "accepted by the device", never "showing". |
+| `info -d <device>` / `status -d <device>` | Pass-through to catt. For media, `status` reports the player state so "loaded but not playing" is visible. |
+| `stop [-d <device>] [--server <port>]` | `catt stop` when `-d` is given. With `--server`, stops the server on that port **only if** its ownership record verifies (below). A failing device stop is reported and the server stop still runs. Exit code is non-zero if either part failed. |
+
+**Ownership records.** Both `castctl.py serve` and `companion.py` write
+`${XDG_RUNTIME_DIR:-$TMPDIR}/lan-cast/<port>.json` at start-up: `{kind, pid, start_time, bind,
+port, started_at}`. `start_time` is the process start time from the OS (`/proc/<pid>/stat` on
+Linux, `ps -o lstart=` elsewhere). The server removes its record on clean exit. `stop --server`
+signals the PID only when the record exists, the PID is alive, its start time matches, and that
+PID is listening on `bind:port` (checked with `lsof -a -p <pid> -iTCP:<port> -sTCP:LISTEN`, or
+`/proc/net/tcp` + the PID's socket inodes). Missing, stale (PID gone or start time differs) or
+ambiguous (more than one record or listener) → refuse, say why, delete a stale record, and
+signal nothing. Since the skills share no code, the companion carries its own copy of the
+record writer; the file format is the contract.
 
 `tv-fit.js` is the §5b snippet: it adds `html.tv`, hides deck chrome when present, forces one
 grid row, scales a 1280 × 720 `.stage` when present, and sends the `/size` beacon. It does
@@ -160,14 +206,20 @@ show this deck on the TV, with a remote". The procedure:
 
 1. Check the deck meets the contract (`deck-contract.md`). If it doesn't, tell the user. Don't
    try to cast a deck that doesn't fit the contract.
-2. Start `python3 scripts/companion.py <deck> [--port] [--seconds] [--play]` in the background.
-   It prints the deck title and slide count, the TV URL, the remote URL with its token, and the
-   short `/r` URL.
-3. Cast the TV URL by following the `lan-cast` skill (steps 2, 3, 5, 6 there). If `lan-cast`
-   isn't installed, tell the user to install the `cast` plugin. Don't re-implement casting here.
-4. Give the user the remote URL. Verify by reading the server log for `GET /tv`,
+2. Check `lan-cast` is installed. If it isn't, tell the user to install the `cast` plugin and
+   stop. Don't re-implement casting here.
+3. Run `lan-cast`'s preflight (its steps 1–3: ensure, devices, info, consent). If any fails or
+   the user declines, stop: nothing has been served.
+4. Start `python3 scripts/companion.py <deck> --bind <lan-ip for the device> [--port]
+   [--seconds] [--play]` in the background (`castctl.py lan-ip --for <device-ip>` gives the
+   address). It writes its ownership record and prints the deck title and slide count, the TV
+   URL, the remote URL with its token, and the short `/r` URL. From here on, **every exit path
+   runs step 7**.
+5. Cast the TV URL with `lan-cast` step 5. If it fails, go to step 7.
+6. Give the user the remote URL. Verify by reading the server log for `GET /tv`,
    `/size…reflow=0`, and `/api/events?tv=1` or `/api/state?tv=1` from the device's IP.
-5. Stop: stop the cast through `lan-cast`, then kill the companion by port.
+7. Stop: `castctl.py stop -d <device> --server <port>`, which stops the cast and then the
+   companion through its ownership record.
 
 Changes to `companion.py` compared with the seed:
 
@@ -180,6 +232,11 @@ Changes to `companion.py` compared with the seed:
   `remote.html` reads `k` from its own URL and sends it. `GET /r` answers 302 to
   `/remote?k=<token>`.
 - **Title fallback.** heading → `aria-label` → `.big` / first `p` → `.over` → "Slide N".
+- **Ownership record.** Written at start-up in the format above and removed on clean exit
+  (normal return, Ctrl-C, SIGTERM).
+- **Remote speed control.** `remote.html` keeps a pending target: each −/+ tap moves the target
+  from the last value it asked for (not the last reply), and only one `speed` command is in
+  flight at a time; when it returns, the latest target is sent if it differs.
 - **Files.** The TV client moves to `tv-client.js` and the fit to its own block. Both are read
   from the script's folder and injected before `</body>` as they are today.
 - Keep everything else: the server is the only clock, any command restarts the slide timer,
@@ -200,13 +257,24 @@ Run with `python3 -m unittest discover plugins/cast/tests` and, for the browser 
   - `img.svg` (referenced) gives 200, `secret.txt` (sitting next to it) gives 404, `../` gives
     404, and with `--no-static` everything gives 404.
   - An unknown action gets 400. SSE sends `retry: 1000` and a `state` event right away.
+  - Start-up writes an ownership record with the server's own PID and port; a clean shutdown
+    removes it.
 - `test_castctl.py`, with a fake `catt` script on PATH that records its arguments and can
   simulate one `RequestTimeout`:
-  - `cast` runs stop → cast_site with `?v=` → retries once on the timeout.
+  - `cast` runs stop → cast_site → retries once on the timeout; two timeouts exit non-zero.
+  - `cast` of an external URL (`/watch?v=clip&poll=1#4`) passes it to catt byte for byte; a URL
+    served by a recorded server gets `_cast=<n>` appended with its query and fragment intact.
   - `devices --json` marks the audio models `screen: false`.
-  - `serve` refuses `/tmp`, and `stop --port` kills only the PID listening on that port.
+  - `serve <file>`: the file and a referenced image give 200, an unrelated sibling gives 404.
+    `--share-dir` serves the sibling and still refuses `/tmp`.
+  - `stop --server`: stops a server with a valid record; refuses a missing record, a stale one
+    (dead PID, or a different start time), and a replacement listener on the same port that
+    isn't the recorded PID — and signals nothing in those cases.
+  - `stop -d … --server …` with a failing `catt stop` still stops the server and exits non-zero.
 - `drive.mjs`: the seed's 16 checks against the fixture deck, plus one check that the remote
-  page sends its token (the TV moves, and no 403 appears in the log).
+  page sends its token (the TV moves, and no 403 appears in the log), plus a rapid-tap check:
+  with the remote's replies delayed, two quick + taps from 2 s end at 5 s, and the test waits
+  for that value instead of assuming the first reply wins.
 
 ### Install check
 
@@ -231,6 +299,8 @@ Record what each check printed in the PR.
 - **Notes stay plain text.** Formatted notes would need an HTML sanitizer.
 - **Google Cast with DashCast only.** AirPlay, Roku, and adb to Android/Fire TV stay as a table
   in `devices.md`, with nothing built for them.
+- **Shutdown is not automatic.** If the agent session dies, a server keeps running until the
+  user stops it. The ownership record lets a later `castctl.py stop --server` stop it safely.
 - **The token is a convenience, not security.** It travels in the URL and in clear text on the
   LAN. The guidance stays: use a trusted network, and stop the server after the talk.
 - **The seed's example deck stays out of the repo.** It is private product content. Tests use a
