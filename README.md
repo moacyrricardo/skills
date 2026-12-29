@@ -167,7 +167,7 @@ Code, Codex and agy. The scripts are stdlib Python. The one external tool is
 
 | Skill | What it does |
 | :---- | :----------- |
-| `lan-cast` | Shows a URL, a local page, an image or a video on a Google Cast screen on the LAN. It covers discover, serve, cast, verify (from the server log) and stop, and handles the DashCast receiver's quirks: stop before re-casting, retry a first-cast timeout, `?v=` against caching, and fit to the 959 × 539 window. It checks what is playing and asks before interrupting it. |
+| `lan-cast` | Shows a URL, a local page, an image or a video on a Google Cast screen on the LAN. It covers discover, serve, cast, verify and stop, and handles the DashCast receiver's quirks: stop before re-casting, retry a first-cast timeout, cache-busting on its own URLs, and fit to the 959 × 539 window. It checks what is playing and asks before interrupting it, serves only the chosen page and what it references, casts external URLs unchanged, and stops only servers whose ownership record it can verify. |
 | `cast-present` | Presents a rich-html deck on a Cast screen with a phone as the remote. A companion server serves the deck to the TV and a remote page to the phone, and owns the slide timer. A per-run token guards commands. It serves; casting goes through `lan-cast`. |
 
 Tests (not installed with the skills): `python3 -m unittest discover plugins/cast/tests` and
